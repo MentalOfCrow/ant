@@ -268,6 +268,13 @@ func TestConformanceStringFromUniqueidentifier(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, text, *read)
 
+		// Bytes under 0x10 keep their leading zeros.
+		const low = "0a050b01-0c02-4003-8e04-0506070809aa"
+
+		lowRead, err := ant.Raw[string](db, "SELECT CAST('"+low+"' AS uniqueidentifier)").First(ctx)
+		require.NoError(t, err)
+		require.Equal(t, low, *lowRead)
+
 		nullable, err := ant.Raw[sql.NullString](db,
 			"SELECT CAST('"+strings.ToUpper(text)+"' AS uniqueidentifier)").First(ctx)
 		require.NoError(t, err)

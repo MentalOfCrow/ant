@@ -129,6 +129,13 @@ func TestGUIDTextWritesTheUUID(t *testing.T) {
 	require.NoError(t, guidText{&s}.Scan(given))
 	require.Equal(t, id.String(), s)
 
+	// A byte under 0x10 keeps its leading zero in every group.
+	low := uuid.MustParse("0a050b01-0c02-4003-8e04-0506070809aa")
+	swapped := []byte{low[3], low[2], low[1], low[0], low[5], low[4], low[7], low[6]}
+	swapped = append(swapped, low[8:]...)
+	require.NoError(t, guidText{&s}.Scan(swapped))
+	require.Equal(t, low.String(), s)
+
 	var null sql.NullString
 	require.NoError(t, guidText{&null}.Scan(nil))
 	require.False(t, null.Valid)

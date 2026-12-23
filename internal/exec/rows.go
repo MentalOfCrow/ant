@@ -153,19 +153,9 @@ type guidText struct{ dst any }
 // Scan implements sql.Scanner.
 func (g guidText) Scan(src any) error {
 	if b, ok := src.([]byte); ok && len(b) == 16 {
-		src = fmt.Sprintf(
-			"%x%x%x%x-%x%x-%x%x-%x-%x",
-			b[3],
-			b[2],
-			b[1],
-			b[0],
-			b[5],
-			b[4],
-			b[7],
-			b[6],
-			b[8:10],
-			b[10:16],
-		)
+		u := [16]byte{b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6]}
+		copy(u[8:], b[8:])
+		src = fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
 	}
 
 	if s, ok := g.dst.(sql.Scanner); ok {
