@@ -69,7 +69,7 @@ func hasExpressions(t *schema.Table) bool {
 	}
 
 	for _, c := range t.Columns {
-		if c.Generated != "" || c.Default != "" && !constant(c.Default) {
+		if c.Generated != "" || c.Default != "" && !constant(c.Default) || rewrittenConstant(c) {
 			return true
 		}
 	}
@@ -83,6 +83,30 @@ func hasExpressions(t *schema.Table) bool {
 	}
 
 	return false
+}
+
+// rewrittenConstant reports a constant default in quotes that the server keeps
+// in a form of its own: '2020-01-01' as '2020-01-01 00:00:00.000000' in a
+// datetime(6), '10:00' as '10:00:00' in a time, and '5' as 5 in a number. A
+// string column keeps its text as it is given (#647).
+func rewrittenConstant(c *schema.Column) bool {
+	if c.Default == "" {
+		return false
+	}
+
+	if list := tokens(c.Default, true); len(list) != 1 || list[0].kind != text {
+		return false
+	}
+
+	base, _, _ := strings.Cut(typeName(c.Type), "(")
+	base, _, _ = strings.Cut(base, " ")
+
+	switch base {
+	case "date", "time", "datetime", "timestamp":
+		return true
+	}
+
+	return numeric(base)
 }
 
 // spellingStatements returns the statements that make t's expressions again in
@@ -214,6 +238,14 @@ func (p parts) readColumnSpelling(c *schema.Column, line string, list []placed) 
 				// is a value, which information_schema spells another way.
 				if expr, ok := group(line, list[i+1:]); ok {
 					c.Default = expr
+				}
+			case list[i+1].kind == text && rewrittenConstant(c):
+				// A value is in quotes here, a number too. It is written as
+				// storedDefault writes what information_schema reports.
+				if numeric(list[1].raw) {
+					c.Default = list[i+1].value()
+				} else {
+					c.Default = literal(list[i+1].value())
 				}
 			}
 

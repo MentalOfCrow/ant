@@ -2,6 +2,7 @@ package migrations
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -145,5 +146,53 @@ func TestMySQLDriftReadsIndexExpressions(t *testing.T) {
 		must[SpellingIndexDB](p, "diff", "start")
 		must[SpellingIndexDB](p, "up")
 		require.Contains(t, must[SpellingIndexDB](p, "drift"), "No drift")
+	})
+}
+
+// Shop has constant defaults that MySQL writes in its own form: a date with a
+// time, a time with seconds and a quoted number without quotes.
+type Shop struct {
+	ID     int64
+	Opened time.Time
+	Opens  string
+	Stars  int64
+	Since  time.Time
+	Price  float64
+	Label  string
+}
+
+func (Shop) Configure(b *ant.ModelBuilder[Shop]) {
+	b.Column(&Shops.Opened).Default("'2020-01-01'")
+	b.Column(&Shops.Opens).Type("time").Default("'10:00'")
+	b.Column(&Shops.Stars).Default("'5'")
+	b.Column(&Shops.Since).Type("datetime").Default("'2020-01-01 10:00'")
+	b.Column(&Shops.Price).Precision(10, 2).Default("3")
+	b.Column(&Shops.Label).Length(20).Default("'none'")
+}
+
+type ShopDB struct {
+	ant.Context
+	Shops ant.Table[Shop]
+}
+
+var Shops = ant.Fields[Shop]()
+
+// A constant default is read back as the server writes it too: MySQL keeps
+// '2020-01-01' as '2020-01-01 00:00:00.000000' and '5' as 5 (#647).
+func TestMySQLDriftReadsConstantDefaultsAsTheServerWritesThem(t *testing.T) {
+	eachMySQL(t, func(t *testing.T, p *project) {
+		must[ShopDB](p, "diff", "start")
+		must[ShopDB](p, "up")
+		require.Contains(t, must[ShopDB](p, "diff", "again"), "No changes")
+		require.Contains(t, must[ShopDB](p, "drift"), "No drift")
+
+		t.Run("a default changed by hand is still drift", func(t *testing.T) {
+			p.sql("ALTER TABLE shops ALTER COLUMN stars SET DEFAULT 6")
+			out, err := run[ShopDB](p, "drift")
+			require.ErrorIs(t, err, migrate.ErrDrift)
+			require.Contains(t, out, "shops.stars")
+			require.NotContains(t, out, "shops.opened")
+			require.NotContains(t, out, "shops.opens")
+		})
 	})
 }
