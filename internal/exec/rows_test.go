@@ -94,3 +94,44 @@ func TestCopiesGUID(t *testing.T) {
 		require.Equal(t, c.want, copiesGUID(reflect.TypeOf(c.dest)), "%T", c.dest)
 	}
 }
+
+// A string destination gets a uniqueidentifier's text; the other types keep the
+// bytes as before (#626).
+func TestTakesText(t *testing.T) {
+	type key string
+
+	for _, c := range []struct {
+		dest any
+		want bool
+	}{
+		{new(string), true},
+		{new(*string), true},
+		{new(key), true},
+		{new(sql.NullString), true},
+		{new(sql.Null[string]), true},
+		{new(sql.Null[int64]), false},
+		{new(uuid.UUID), false},
+		{new([]byte), false},
+		{new(any), false},
+		{nil, false},
+	} {
+		require.Equal(t, c.want, takesText(reflect.TypeOf(c.dest)), "%T", c.dest)
+	}
+}
+
+func TestGUIDTextWritesTheUUID(t *testing.T) {
+	id := uuid.MustParse("6b4a92ea-848c-4268-9ee4-931a8592a9dc")
+	// The driver gives the first three groups byte-reversed.
+	given := []byte{0xea, 0x92, 0x4a, 0x6b, 0x8c, 0x84, 0x68, 0x42}
+	given = append(given, id[8:]...)
+
+	var s string
+	require.NoError(t, guidText{&s}.Scan(given))
+	require.Equal(t, id.String(), s)
+
+	var null sql.NullString
+	require.NoError(t, guidText{&null}.Scan(nil))
+	require.False(t, null.Valid)
+	require.NoError(t, guidText{&null}.Scan(given))
+	require.Equal(t, sql.NullString{String: id.String(), Valid: true}, null)
+}

@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 )
 
@@ -68,7 +70,18 @@ func (r *statementRows) Scan(dest ...any) error {
 	var swapped []any
 
 	for i, d := range dest {
-		if i >= len(r.guids) || !r.guids[i] || !copiesGUID(reflect.TypeOf(target(d))) {
+		if i >= len(r.guids) || !r.guids[i] {
+			continue
+		}
+
+		var wrapped any
+
+		switch t := reflect.TypeOf(target(d)); {
+		case copiesGUID(t):
+			wrapped = guidDest{d}
+		case takesText(t):
+			wrapped = guidText{d}
+		default:
 			continue
 		}
 
@@ -77,7 +90,7 @@ func (r *statementRows) Scan(dest ...any) error {
 			swapped = append(swapped, dest...)
 		}
 
-		swapped[i] = guidDest{d}
+		swapped[i] = wrapped
 	}
 
 	if swapped == nil {
@@ -130,6 +143,63 @@ func (g guidDest) Scan(src any) error {
 	}
 
 	return sql.ConvertAssign(driver.ScanContext{}, g.dst, src)
+}
+
+// guidText writes the bytes of a uniqueidentifier as a UUID's text, as
+// 6b4a92ea-848c-4268-9ee4-931a8592a9dc, then scans that into dst, a string or
+// what holds one. Without it a string got the 16 bytes as they came (#626).
+type guidText struct{ dst any }
+
+// Scan implements sql.Scanner.
+func (g guidText) Scan(src any) error {
+	if b, ok := src.([]byte); ok && len(b) == 16 {
+		src = fmt.Sprintf(
+			"%x%x%x%x-%x%x-%x%x-%x-%x",
+			b[3],
+			b[2],
+			b[1],
+			b[0],
+			b[5],
+			b[4],
+			b[7],
+			b[6],
+			b[8:10],
+			b[10:16],
+		)
+	}
+
+	if s, ok := g.dst.(sql.Scanner); ok {
+		return s.Scan(src)
+	}
+
+	return sql.ConvertAssign(driver.ScanContext{}, g.dst, src)
+}
+
+// takesText reports whether a destination of type t, a pointer, holds a string:
+// a string type, a pointer to one, sql.NullString or an sql.Null of one.
+func takesText(t reflect.Type) bool {
+	if t == nil || t.Kind() != reflect.Pointer {
+		return false
+	}
+
+	held := t.Elem()
+	for held.Kind() == reflect.Pointer {
+		held = held.Elem()
+	}
+
+	switch {
+	case held.Kind() == reflect.String:
+		return true
+	case held == reflect.TypeFor[sql.NullString]():
+		return true
+	case held.Kind() == reflect.Struct && held.PkgPath() == "database/sql" &&
+		strings.HasPrefix(held.Name(), "Null["):
+		v, ok := held.FieldByName("V")
+
+		return ok && v.Type.Kind() == reflect.String
+	}
+
+	return false
 }
 
 var guidCopiers sync.Map // reflect.Type -> bool

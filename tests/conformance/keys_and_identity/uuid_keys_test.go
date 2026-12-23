@@ -2,6 +2,7 @@ package keys_and_identity
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -205,5 +206,100 @@ func TestConformanceUUIDShapesInUniqueidentifier(t *testing.T) {
 		found, err := db.Shelves.Include(&GuidShelves.Genres).Find(ctx, shelf.ID)
 		require.NoError(t, err)
 		require.ElementsMatch(t, shelf.Genres, found.Genres)
+	})
+}
+
+// GuidTenant has a UUID key, and GuidInvoice keeps it in a string field.
+type GuidTenant struct {
+	ID       uuid.UUID
+	Invoices []GuidInvoice
+}
+
+func (GuidTenant) Configure(b *ant.ModelBuilder[GuidTenant]) {
+	b.Table("guid_tenants")
+	ant.GenerateKey(b, &GuidTenants.ID, uuid.New)
+}
+
+var GuidTenants = ant.Fields[GuidTenant]()
+
+type GuidInvoice struct {
+	ID       int64
+	TenantID string
+	Tenant   *GuidTenant
+	Note     sql.NullString
+}
+
+func (GuidInvoice) Configure(b *ant.ModelBuilder[GuidInvoice]) { b.Table("guid_invoices") }
+
+var GuidInvoices = ant.Fields[GuidInvoice]()
+
+type GuidTenantDB struct {
+	ant.Context
+	Tenants  ant.Table[GuidTenant]
+	Invoices ant.Table[GuidInvoice]
+}
+
+// A string read from a uniqueidentifier is the UUID's text, as on the other
+// databases, not its 16 bytes, so a relation on a string key finds its rows
+// (#626).
+func TestConformanceStringFromUniqueidentifier(t *testing.T) {
+	testdb.ForOnly(t, []string{"sqlserver"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		for _, stmt := range []string{
+			"CREATE TABLE guid_tenants (id UNIQUEIDENTIFIER PRIMARY KEY)",
+			`CREATE TABLE guid_invoices (
+				id BIGINT IDENTITY PRIMARY KEY,
+				tenant_id UNIQUEIDENTIFIER NOT NULL,
+				note UNIQUEIDENTIFIER NULL
+			)`,
+		} {
+			_, err := target.DB.ExecContext(ctx, stmt)
+			require.NoError(t, err)
+		}
+
+		db, err := ant.Open[GuidTenantDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		const text = "6b4a92ea-848c-4268-9ee4-931a8592a9dc"
+
+		read, err := ant.Raw[string](db, "SELECT CAST('"+text+"' AS uniqueidentifier)").First(ctx)
+		require.NoError(t, err)
+		require.Equal(t, text, *read)
+
+		nullable, err := ant.Raw[sql.NullString](db,
+			"SELECT CAST('"+strings.ToUpper(text)+"' AS uniqueidentifier)").First(ctx)
+		require.NoError(t, err)
+		require.Equal(t, sql.NullString{String: text, Valid: true}, *nullable)
+
+		none, err := ant.Raw[*string](db, "SELECT CAST(NULL AS uniqueidentifier)").First(ctx)
+		require.NoError(t, err)
+		require.Nil(t, *none)
+
+		tenant := &GuidTenant{}
+		require.NoError(t, db.Tenants.Insert(ctx, tenant))
+
+		invoice := &GuidInvoice{
+			TenantID: tenant.ID.String(),
+			Note:     sql.NullString{String: tenant.ID.String(), Valid: true},
+		}
+		require.NoError(t, db.Invoices.Insert(ctx, invoice))
+
+		got, err := db.Invoices.Find(ctx, invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, tenant.ID.String(), got.TenantID)
+		require.Equal(t, invoice.Note, got.Note)
+
+		tenants, err := db.Tenants.Include(&GuidTenants.Invoices).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, tenants, 1)
+		require.Len(t, tenants[0].Invoices, 1)
+
+		invoices, err := db.Invoices.IncludeOne(&GuidInvoices.Tenant).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, invoices, 1)
+		require.NotNil(t, invoices[0].Tenant)
+		require.Equal(t, tenant.ID, invoices[0].Tenant.ID)
 	})
 }
