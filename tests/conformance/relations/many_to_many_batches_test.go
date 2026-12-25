@@ -74,28 +74,35 @@ func TestConformanceManyToManyPastTheParameterLimit(t *testing.T) {
 		require.NoError(t, db.Racks.Insert(ctx, rack))
 
 		count := func() (links, first, last int64) {
-			row := target.DB.QueryRowContext(ctx,
-				"SELECT COUNT(*), COALESCE(MIN(tag_id), 0), COALESCE(MAX(tag_id), 0) FROM conf_rack_tags WHERE rack_id = 1")
+			row := target.DB.QueryRowContext(
+				ctx,
+				"SELECT COUNT(*), COALESCE(MIN(tag_id), 0), COALESCE(MAX(tag_id), 0) "+
+					"FROM conf_rack_tags WHERE rack_id = 1",
+			)
 			require.NoError(t, row.Scan(&links, &first, &last))
 
 			return links, first, last
 		}
 
 		require.NoError(t, ant.Link(ctx, db, rack, &Racks.Tags, tags...))
+
 		links, _, _ := count()
 		require.EqualValues(t, n, links)
 
 		require.NoError(t, ant.Unlink(ctx, db, rack, &Racks.Tags, tags[:2100]...))
+
 		links, first, last := count()
 		require.Equal(t, [3]int64{100, 2101, n}, [3]int64{links, first, last})
 
 		// The first 2,150 tags: 2,100 are added and the 50 from 2,151 on go.
 		require.NoError(t, ant.SyncLinks(ctx, db, rack, &Racks.Tags, tags[:2150]...))
+
 		links, first, last = count()
 		require.Equal(t, [3]int64{2150, 1, 2150}, [3]int64{links, first, last})
 
 		// The first 2,150 go and the last 50 come.
 		require.NoError(t, ant.Toggle(ctx, db, rack, &Racks.Tags, tags...))
+
 		links, first, last = count()
 		require.Equal(t, [3]int64{50, 2151, n}, [3]int64{links, first, last})
 	})
