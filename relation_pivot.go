@@ -266,7 +266,8 @@ func Unlink[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targets
 		return err
 	}
 
-	batches := slices.Collect(slices.Chunk(pivotUniqueKeys(foreign), pivotBatch(s.dialect, len(foreign))))
+	keys := pivotUniqueKeys(foreign)
+	batches := slices.Collect(slices.Chunk(keys, pivotBatch(s.dialect, len(keys))))
 
 	return s.transact(ctx, len(batches) > 1, func(to exec.Executor) error {
 		for _, batch := range batches {
@@ -301,7 +302,8 @@ func SyncLinks[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targ
 		}
 
 		return s.transact(ctx, true, func(to exec.Executor) error {
-			if err := s.unlinkOthers(ctx, to, pivot, model, link.Foreign, local, foreign); err != nil {
+			err := s.unlinkOthers(ctx, to, pivot, model, link.Foreign, local, foreign)
+			if err != nil {
 				return err
 			}
 
